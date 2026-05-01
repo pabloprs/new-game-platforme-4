@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>SAMURAI ZENITH: PLATFORMER EDITION</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        /* Fond gris foncé pour prouver que ce n'est pas le canvas qui est noir */
+        html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #222; overflow: hidden; font-family: 'Cinzel', serif; color: white; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 10; pointer-events: none; text-shadow: 2px 2px 4px #000; }
+        .bar-container { width: 350px; height: 18px; background: #222; border: 2px solid #555; border-radius: 4px; overflow: hidden; margin: 5px 0; }
+        .fill { height: 100%; transition: width 0.3s; }
+        #hp { background: linear-gradient(90deg, #ff1e1e, #b00); }
+        #mp { background: linear-gradient(90deg, #1e90ff, #006); }
+        #skill-menu { 
+            position: absolute; right: -400px; top: 0; width: 350px; height: 100%; 
+            background: rgba(20, 10, 10, 0.95); border-left: 3px solid gold; padding: 25px;
+            transition: 0.5s; z-index: 1000; box-sizing: border-box;
+        }
+        #skill-menu.active { right: 0; pointer-events: auto; }
+        .skill-card { background: #2a2a2a; border: 1px solid gold; padding: 15px; margin: 15px 0; cursor: pointer; text-align: center; color: gold; font-weight: bold; }
+        .skill-card:hover { background: gold; color: black; }
+        #game-over { position: absolute; inset: 0; background: rgba(0,0,0,0.95); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 2000; }
+        .btn { padding: 15px 40px; background: none; color: gold; border: 2px solid gold; cursor: pointer; font-family: 'Cinzel'; font-size: 18px; }
+        .btn:hover { background: gold; color: black; }
+        #mode-indicator { font-weight: bold; font-size: 20px; letter-spacing: 2px; text-transform: uppercase; }
+        #controls { color: gold; font-size: 11px; max-width: 450px; line-height: 1.5; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div style="font-size: 24px; color: gold;">NIVEAU <span id="lvl-num">1</span> : <span id="lvl-name">...</span></div>
+    <div id="mode-indicator" style="color: #ff3333; text-shadow: 0 0 10px #ff1e1e;">SHOGUN POURPRE</div>
+    <div style="font-size: 14px; margin-bottom: 10px;">SCORE: <span id="scr">0</span> | RECORD: <span id="high">0</span> | ÂMES: <span id="souls">0</span> | ENNEMIS RESTANTS: <span id="enemies-left">0</span></div>
+    <div class="bar-container"><div id="hp" class="fill"></div></div>
+    <div class="bar-container"><div id="mp" class="fill"></div></div>
+    <div id="controls">
+        [CTRL] CHANGER MODE | [E] SOIN (MAX ZEN) | [R] ULTIME (MAX ZEN) <br>
+        MODE 1: [SHIFT] DASH | MODE 2: DOUBLE SAUT & WALL JUMP
+    </div>
+</div>
+
+<div id="skill-menu">
+    <h1 style="color: gold; text-align: center;">FORGE DES ÂMES</h1>
+    <div class="skill-card" onclick="buySkill('dmg')">FORCE (10 ÂMES)</div>
+    <div class="skill-card" onclick="buySkill('life')">VITALITÉ (15 ÂMES)</div>
+    <div class="skill-card" onclick="buySkill('mana')">ZEN (20 ÂMES)</div>
+    <button class="btn" onclick="toggleMenu()" style="width:100%">RETOUR</button>
+</div>
+
+<div id="game-over">
+    <h1 style="color:#ff1e1e; font-size:60px; text-shadow: 0 0 20px red;">MORT HONORABLE</h1>
+    <button class="btn" onclick="location.reload()">RECOMMENCER</button>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+function res() { 
+    canvas.width = window.innerWidth || document.documentElement.clientWidth || 800; 
+    canvas.height = window.innerHeight || document.documentElement.clientHeight || 600; 
+}
+window.addEventListener('resize', res);
+res();
+setTimeout(res, 100); // Double vérification du redimensionnement
+
+// Gestion sécurisée du localStorage (C'est souvent ça qui cause l'écran noir)
+let bestScore = 0;
+try {
+    bestScore = localStorage.getItem("zenith_high") || 0;
+} catch (e) {
+    console.warn("Sauvegarde locale bloquée par le navigateur.");
+}
+document.getElementById("high").innerText = bestScore;
+
+// Joueur & Physique
+let player = { 
+    x: 100, y: 0, w: 40, h: 80, hp: 100, maxHp: 100, mp: 100, 
+    score: 0, souls: 0, kills: 0, vx: 0, vy: 0, dir: 1, 
+    state: 'idle', dash: 0, parry: 0, level: 0, diff: 1, 
+    dmgMult: 1, manaRegen: 0.3, dead: false,
+    mode: 1, jumps: 0, onGround: false, onWall: false, wallDir: 0
+};
+
+let camera = { x: 0, y: 0 };
+let platforms = [];
+let enemies = [];
+let projectiles = []; 
+let particles = []; 
+let keys = {};
+let screenShake = 0;
+let portal = { x: 0, y: 0, w: 60, h: 100 };
+
+// Couleurs éclaircies
+const BIOMES = [
+    { name: "FORÊT ÉMERAUDE", sky: "#2b4c3f", ground: "#4a7058", enemy: "#2ecc71" },
+    { name: "MONTAGNE DE GLACE", sky: "#2c3e50", ground: "#4b6584", enemy: "#00d2ff" },
+    { name: "PALAIS DU SANG", sky: "#5e1919", ground: "#822b2b", enemy: "#ffcc00" }
+];
+
+function toggleMenu() { document.getElementById("skill-menu").classList.toggle("active"); }
+function buySkill(type) {
+    if (type === 'dmg' && player.souls >= 10) { player.dmgMult += 0.3; player.souls -= 10; }
+    if (type === 'life' && player.souls >= 15) { player.maxHp += 50; player.hp = player.maxHp; player.souls -= 15; }
+    if (type === 'mana' && player.souls >= 20) { player.manaRegen += 0.2; player.souls -= 20; }
+}
+
+function getRect(obj, isPlat = false) {
+    if (isPlat) return { l: obj.x, r: obj.x + obj.w, t: obj.y, b: obj.y + obj.h };
+    return { l: obj.x - obj.w/2, r: obj.x + obj.w/2, t: obj.y - obj.h, b: obj.y };
+}
+
+function rectIntersect(r1, r2) {
+    return !(r2.l >= r1.r || r2.r <= r1.l || r2.t >= r1.b || r2.b <= r1.t);
+}
+
+// Classe Oni déplacée ici pour garantir qu'elle charge avant la génération
+class Oni {
+    constructor(x, y, rangeW, boss = false) {
+        this.boss = boss;
+        this.w = boss ? 80 : 40;
+        this.h = boss ? 160 : 80;
+        this.x = x;
+        this.y = y;
+        this.minX = x - rangeW/2 + this.w;
+        this.maxX = x + rangeW/2 - this.w;
+        this.hp = (boss ? 1500 : 120) * player.diff;
+        this.maxHp = this.hp;
+        this.vx = (Math.random() > 0.5 ? 2 : -2) * (boss ? 1.5 : 1);
+        this.color = BIOMES[player.level % 3].enemy;
+    }
+    update() {
+        this.y += 5; 
+        let eRect = getRect(this);
+        for(let p of platforms) {
+            let pRect = getRect(p, true);
+            if(rectIntersect(eRect, pRect) && this.y >= p.y) { this.y = p.y; }
+        }
+
+        let dist = player.x - this.x;
+        let absDist = Math.abs(dist);
+        let distY = Math.abs(player.y - this.y);
+        
+        if (absDist < 300 && distY < 100) this.vx = Math.sign(dist) * (this.boss ? 3 : 2.5);
+
+        this.x += this.vx;
+        
+        if(this.x < this.minX) { this.x = this.minX; this.vx *= -1; }
+        if(this.x > this.maxX) { this.x = this.maxX; this.vx *= -1; }
+        
+        if (absDist < (this.boss ? 100 : 60) && distY < 80 && Math.random() < 0.05) {
+            if (player.parry > 0) {
+                this.hp -= 200 * player.dmgMult; this.x -= Math.sign(dist) * 50; screenShake = 20; part(this.x, this.y-40, "gold", 30);
+            } else if (player.dash <= 0) {
+                player.hp -= (this.boss ? 3 : 1.5) * player.diff; 
+                screenShake = 10; player.vx = Math.sign(dist) * 15; player.vy = -5;
+                part(player.x, player.y - 40, "red", 15); 
+            }
+        }
+    }
+    draw() {
+        ctx.save(); ctx.translate(this.x, this.y);
+        let s = this.boss ? 2 : 1;
+        
+        ctx.fillStyle = "rgba(0,0,0,0.4)"; 
+        ctx.beginPath(); ctx.ellipse(0, 0, 30*s, 10*s, 0, 0, Math.PI*2); ctx.fill();
+        
+        let breath = Math.sin(Date.now() / 200 + this.x) * 2 * s;
+        ctx.translate(0, breath);
+
+        ctx.fillStyle = "#2a2a2a"; ctx.fillRect(-20*s, -80*s, 40*s, 80*s);
+        ctx.strokeStyle = this.color; ctx.lineWidth = 2; ctx.strokeRect(-20*s, -80*s, 40*s, 80*s);
+        ctx.fillStyle = "#444"; ctx.fillRect(-10*s, -50*s, 20*s, 30*s);
+        ctx.strokeStyle = this.color; ctx.strokeRect(-10*s, -50*s, 20*s, 30*s);
+
+        ctx.fillStyle = this.color;
+        ctx.beginPath(); ctx.moveTo(-15*s, -80*s); ctx.lineTo(-25*s, -100*s); ctx.lineTo(-5*s, -80*s); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(15*s, -80*s); ctx.lineTo(25*s, -100*s); ctx.lineTo(5*s, -80*s); ctx.fill();
+
+        let arm = Math.sin(Date.now()/200)*25;
+        ctx.save(); ctx.translate(-20*s, -60*s); ctx.rotate(arm*Math.PI/180); 
+        ctx.fillStyle="#333"; ctx.fillRect(-10*s, 0, 10*s, 40*s); 
+        ctx.fillStyle="#fff"; ctx.fillRect(-12*s, 35*s, 14*s, 30*s); 
+        ctx.restore();
+        
+        ctx.save(); ctx.translate(20*s, -60*s); ctx.rotate(-arm*Math.PI/180); 
+        ctx.fillStyle="#333"; ctx.fillRect(0, 0, 10*s, 40*s); 
+        ctx.fillStyle="#fff"; ctx.fillRect(-2*s, 35*s, 14*s, 30*s);
+        ctx.restore();
+
+        ctx.fillStyle = "#eee"; ctx.fillRect(-15*s, -75*s, 30*s, 25*s);
+        
+        ctx.fillStyle = this.color; ctx.shadowColor = this.color; ctx.shadowBlur = 15;
+        ctx.fillRect(-10*s, -65*s, 6*s, 4*s); ctx.fillRect(4*s, -65*s, 6*s, 4*s); ctx.shadowBlur = 0; 
+        
+        ctx.fillStyle = "#111";
+        ctx.fillRect(-8*s, -55*s, 2*s, 4*s); ctx.fillRect(-2*s, -55*s, 2*s, 4*s); ctx.fillRect(4*s, -55*s, 2*s, 4*s);
+
+        ctx.restore();
+    }
+}
+
+function generateLevel() {
+    platforms = []; enemies = []; projectiles = [];
+    
+    let levelLength = 2500 + (player.level * 1200); 
+    let currentX = 0;
+    let baseHeight = 400;
+    
+    platforms.push({ x: -100, y: baseHeight, w: 500, h: 700 });
+    player.x = 100;
+    player.y = baseHeight - 100;
+    player.vx = 0;
+    player.vy = 0;
+    
+    currentX = 400;
+    
+    while (currentX < levelLength) {
+        let gap = 150 + Math.random() * 200;
+        let w = 300 + Math.random() * 400;
+        let hChange = (Math.random() - 0.5) * 350;
+        baseHeight = Math.max(200, Math.min(800, baseHeight + hChange));
+        
+        platforms.push({ x: currentX + gap, y: baseHeight, w: w, h: 700 });
